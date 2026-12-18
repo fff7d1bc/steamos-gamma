@@ -2,7 +2,7 @@
 
 `steamos-gamma` is a standalone gamma slider for SteamOS Game Mode. **You don't need Decky Loader or root access to install or use it.**
 
-Hold **Quick Access (⋯)** and move the **left stick** left to darken a game or right to lift its shadows. On Steam Deck, up and down still adjust screen brightness.
+Hold **Quick Access (⋯)** and move the **left stick** left to darken a game or right to lift its shadows. Moving the stick up or down still adjusts **screen brightness** with the Steam Deck's built-in controls or **volume** with a Steam Controller.
 
 ![BioShock 2 on Steam Deck OLED with the Gamma slider at 1.50, revealing more detail along the left wall](docs/gamma-1.50.png)
 
@@ -35,7 +35,7 @@ Return to Game Mode. The shortcut starts automatically.
 ## Use
 
 1. Center the left stick, hold Quick Access and move sideways before Steam's shortcut guide appears.
-2. Flick for one step or hold to repeat. Pass through the center to switch between gamma and brightness.
+2. Flick for one step or hold to repeat. To switch from gamma to brightness or volume, keep holding Quick Access, let the stick return to center, then move it up or down.
 3. Release Quick Access when done. The bar disappears after three seconds.
 
 Gamma ranges from **0.50 to 2.00** in steps of **0.05**. At **1.00** the image is neutral. Higher values brighten midtones. Lower values darken them. Black and white stay fixed.
