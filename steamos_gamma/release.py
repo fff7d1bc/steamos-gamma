@@ -19,6 +19,7 @@ FILES = (
     "steamos_gamma/gamma.py",
     "steamos_gamma/hud.py",
     "steamos_gamma/release.py",
+    "steamos_gamma/shortcuts.py",
     "steamos_gamma/steamos-gamma.service",
 )
 

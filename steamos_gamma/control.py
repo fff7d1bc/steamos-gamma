@@ -1,4 +1,4 @@
-"""Handle Steam controller reports and the Game Mode shortcut."""
+"""Handle controller reports and optional Gamescope keyboard shortcuts."""
 
 from contextlib import contextmanager, nullcontext
 import fcntl
@@ -11,7 +11,7 @@ import struct
 import sys
 import time
 
-from . import chord, gamma, hud
+from . import chord, gamma, hud, shortcuts
 
 
 def steam_devices():
@@ -47,7 +47,7 @@ def steam_devices():
     return held
 
 
-def controller_input():
+def controller_input(wake=None, deadline=float("inf")):
     # The Puck exposes several interfaces. The connected pad can show up on
     # any one of them. Only the first interface sending state reports wins.
     files = {}
@@ -59,9 +59,14 @@ def controller_input():
                 files[fd] = name
             except OSError as exc:
                 print(exc, file=sys.stderr)
-        end = time.monotonic() + 1
+        end = min(deadline, time.monotonic() + 1)
         while files and (remaining := end - time.monotonic()) > 0:
-            for fd in select.select(list(files), [], [], remaining)[0]:
+            sources = list(files)
+            if wake is not None:
+                sources.append(wake)
+            for fd in select.select(sources, [], [], remaining)[0]:
+                if fd is wake:
+                    return None  # Handle the shortcut without waiting for a sleeping pad.
                 try:
                     report = os.read(fd, 128)
                 except BlockingIOError:
@@ -92,11 +97,17 @@ def steam_exit_fd(pid):
     return None
 
 
-def read_report(fd, owner, timeout):
-    """Return one report, None for a timeout or b"" for disconnection."""
-    ready = select.select([fd] if owner is None else [fd, owner], [], [], timeout)[0]
+def read_report(fd, owner, timeout, wake=None):
+    """Return a report, the ready shortcut socket, None on timeout or b"" on disconnect."""
+    sources = [source for source in (fd, owner, wake) if source is not None]
+    if not sources:
+        time.sleep(timeout)
+        return None
+    ready = select.select(sources, [], [], timeout)[0]
     if owner in ready:
         return b""
+    if wake in ready:
+        return wake
     if fd not in ready:
         return None
     try:
@@ -250,7 +261,7 @@ def live_lock():
 
 
 @contextmanager
-def live_slider(trial):
+def live_slider(trial, keyboard=False):
     with live_lock():
         try:
             # Confirm support before touching Steam's controller layout.
@@ -259,7 +270,8 @@ def live_slider(trial):
             print(gamma.wayland_info(state), flush=True)
             slider = gamma.Slider(trial)
             try:
-                yield slider
+                with shortcuts.listen(state.display) if keyboard else nullcontext() as keys:
+                    yield slider, keys
             finally:
                 slider.finish()
         except gamma.UnsupportedLook as exc:
@@ -285,19 +297,21 @@ def demo():
         panel.close()
 
 
-def run(*, trial, mode="chord", no_hud=False, seconds=120, stopped=lambda: False, trace=None):
+def run(*, trial, mode="chord", keyboard=False, no_hud=False, seconds=120,
+        stopped=lambda: False, trace=None):
     grips = mode == "grips"
     end = time.monotonic() + seconds if trial else float("inf")
     print(f"Live trial for {seconds}s, automatic reset." if trial else "Live.",
           "Hold L5 and tap R4 (+) or R5 (-)." if grips else
           "Center the left stick, hold Quick Access (...) and move the stick left/right.", flush=True)
     fd = owner = panel = hide_at = None
-    retry_hud = 0
+    retry_hud = retry_pad = 0
     waiting = False
     value = 1.0
     try:
         # Acquire the live controller lock before recovering any saved layout.
-        with live_slider(trial) as slider, (chord.SteamChord() if mode == "chord" else nullcontext()) as mapping:
+        with (live_slider(trial, keyboard) as (slider, keys),
+              (chord.SteamChord() if mode == "chord" else nullcontext()) as mapping):
             while not stopped() and (now := time.monotonic()) < end:
                 if hide_at is not None and now >= hide_at:
                     # Drop the X connection too. A new Gamescope session can
@@ -306,37 +320,49 @@ def run(*, trial, mode="chord", no_hud=False, seconds=120, stopped=lambda: False
                     panel = hide_at = None
                     if trace:
                         trace.log("Gamma bar hidden")
-                if fd is None:
-                    device = controller_input()
-                    if not device:
-                        if not waiting:
-                            print("Waiting for Steam and a connected controller.", flush=True)
-                            waiting = True
-                        time.sleep(max(0, min(2, end - time.monotonic())))
+                wake = keys.sock if keys else None
+                deadline = min(end, hide_at) if hide_at is not None else end
+                if fd is None and (not keys or now >= retry_pad):
+                    device = controller_input(wake, deadline)
+                    if device:
+                        fd, name, size, pid = device
+                        owner = steam_exit_fd(pid)
+                        if mapping:
+                            mapping.connect(size)
+                        waiting = False
+                        gesture = Gesture(grips, trace)
+                        last_report = time.monotonic()
+                        check_owner = last_report + 10
                         continue
-                    fd, name, size, pid = device
-                    owner = steam_exit_fd(pid)
-                    if mapping:
-                        mapping.connect(size)
-                    waiting = False
-                    gesture = Gesture(grips, trace)
-                    last_report = time.monotonic()
-                    check_owner = last_report + 10
-                    continue
+                    if not keys and not waiting:
+                        print("Waiting for Steam and a connected controller.", flush=True)
+                        waiting = True
+                    if stopped():
+                        break
+                    now = time.monotonic()
+                    retry_pad = now + 2
                 # Release our read handle when Steam closes the device, or if
                 # the pad sleeps. Reconnect in the same service on wake.
-                if now - last_report > 5 or (now >= check_owner and steam_devices().get(name) != pid):
+                if fd is None:
+                    timeout = max(0, min(retry_pad, deadline) - now)
+                    data = read_report(None, None, timeout, wake)
+                elif now - last_report > 5 or (now >= check_owner and steam_devices().get(name) != pid):
                     data = b""
                 else:
                     if now >= check_owner:
                         check_owner = now + 10
-                    timeout = min(0.25, end - now)
-                    if hide_at is not None:
-                        timeout = min(timeout, hide_at - now)
-                    data = read_report(fd, owner, timeout)
+                    data = read_report(fd, owner, min(0.25, deadline - now), wake)
                 if data is None:
                     continue
-                if not data:
+                if data is wake:
+                    try:
+                        direction = keys.direction()
+                    except (RuntimeError, OSError) as exc:
+                        print("Keyboard shortcuts disconnected.", exc, file=sys.stderr)
+                        wake.close()
+                        keys = None
+                        continue
+                elif not data:
                     if trace:
                         trace.log("Controller stream ended")
                         trace.previous = trace.position = None
@@ -347,15 +373,16 @@ def run(*, trial, mode="chord", no_hud=False, seconds=120, stopped=lambda: False
                         owner = None
                     if mapping:
                         mapping.disconnect()
-                    if panel:
+                    if panel and not keys:
                         panel.close()
                         panel = hide_at = None
                     continue
-                if not is_controller_report(data):
+                elif is_controller_report(data):
+                    last_report = time.monotonic()
+                    direction = gesture.step(data, last_report)
+                else:
                     continue
-                last_report = time.monotonic()
-                direction = gesture.step(data, last_report)
-                if not direction or last_report >= end or stopped():
+                if not direction or time.monotonic() >= end or stopped():
                     continue
                 new = slider.step(direction)
                 changed = new is not None
@@ -409,5 +436,5 @@ def start(args):
     for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, stop)
     with TrialTrace() if args.trace else nullcontext() as trace:
-        run(trial=args.action == "trial", seconds=args.seconds, mode=args.mode,
+        run(trial=args.action == "trial", seconds=args.seconds, mode=args.mode, keyboard=args.keyboard,
             no_hud=args.no_hud, trace=trace, stopped=lambda: stopping)

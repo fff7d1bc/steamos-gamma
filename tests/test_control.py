@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 from queue import Queue
+import socket
 import struct
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 from steamos_gamma import control, gamma, hud
 from tests.test_gamma import Display, mock_wayland
+from tests.test_wayland import packet
 
 
 def report(size, *, steam=False, quick=False, l5=False, r4=False, r5=False, x=0, y=0):
@@ -224,6 +226,47 @@ class Controls(unittest.TestCase):
             for fd in (pad, writer, owner, owner_writer):
                 os.close(fd)
 
+    def test_shortcut_wakes_sleeping_controller_probe_and_idle_wait(self):
+        client, server = socket.socketpair()
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+        with (client, server, patch.object(control, "steam_devices", return_value={"pad": 123}),
+              patch.object(control.os, "open", return_value=reader)):
+            server.sendall(b"ready")
+            self.assertIsNone(control.controller_input(client))
+            with self.assertRaises(OSError):
+                os.fstat(reader)
+            self.assertIs(control.read_report(None, None, 0, client), client)
+            self.assertEqual(client.recv(5), b"ready")
+
+    def test_keyboard_and_pad_share_one_slider_across_disconnects(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, HOME=home, XDG_RUNTIME_DIR=home))
+        server = Display()
+        self.enterContext(patch.object(gamma, "xprop", server.xprop))
+        wayland = mock_wayland(self)
+        client, compositor = socket.socketpair()
+        self.enterContext(compositor)
+        compositor.sendall(packet(2, 0, 6, 33, b"gamescope_action_binding_manager\0\0\0\0", 1) +
+                           packet(3, 0, 0) + packet(6, 0, 1, 0, 0, 1) + packet(5, 0, 2, 0, 0, 1))
+        compositor.shutdown(socket.SHUT_WR)
+        pad, writer = os.pipe()
+        os.close(writer)
+        events = iter([report(64, quick=True), client, report(64, quick=True, x=29000),
+                       b"", client, client])
+        with (patch.object(gamma, "gamescope_socket", return_value=client),
+              patch.object(control, "controller_input", side_effect=[(pad, "pad", 64, None), None]),
+              patch.object(control, "read_report", side_effect=lambda *args: next(events)),
+              patch.object(hud, "overlay_display", return_value=":0"),
+              patch.object(hud, "Panel") as panel, patch("sys.stderr")):
+            control.run(trial=True, keyboard=True, mode="passive", stopped=lambda: client.fileno() < 0)
+        self.assertEqual([call.args for call in panel.return_value.show.call_args_list],
+                         [(1.05, True), (1.10, True), (1.05, True)])
+        self.assertEqual(wayland.apply.call_count, 3)
+        wayland.unset.assert_called_once_with()
+        self.assertIsNone(server.marker)
+        panel.return_value.close.assert_called_once_with()
+
     @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfd support")
     def test_pidfd_reports_process_exit(self):
         reader, writer = os.pipe()
@@ -290,8 +333,9 @@ class Controls(unittest.TestCase):
 
     def test_passive_and_grips_never_open_steam_layouts(self):
         for mode in ("passive", "grips"):
-            with (self.subTest(mode=mode), patch.object(control, "live_slider"),
+            with (self.subTest(mode=mode), patch.object(control, "live_slider") as slider,
                   patch.object(control.chord, "SteamChord") as chord):
+                slider.return_value.__enter__.return_value = (None, None)
                 control.run(trial=True, mode=mode, stopped=lambda: True)
                 chord.assert_not_called()
 
@@ -324,7 +368,8 @@ class Controls(unittest.TestCase):
               patch.object(control.time, "monotonic", side_effect=lambda: now[0]),
               patch.object(control.os, "read", side_effect=replay)):
             panel.return_value.close.side_effect = lambda: hidden.append(now[0])
-            slider.return_value.__enter__.return_value.step.side_effect = [1.05, 1.10, 1.05]
+            slider.return_value.__enter__.return_value = (slider, None)
+            slider.step.side_effect = [1.05, 1.10, 1.05]
             control.run(trial=True, mode="passive", seconds=60)
             chord.assert_not_called()
             self.assertEqual([call.args for call in panel.call_args_list], [(":0",), (":1",)])

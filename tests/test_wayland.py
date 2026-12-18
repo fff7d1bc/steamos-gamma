@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from steamos_gamma import gamma
+from steamos_gamma import gamma, shortcuts
 from tests.test_gamma import Display
 
 
@@ -80,6 +80,35 @@ class Wire(unittest.TestCase):
         with self.assertRaises(gamma.UnsupportedLook):
             gamma.WaylandLook(self.client)
 
+    def test_shortcuts_only_bind_super_arrows_and_step_once(self):
+        interface = b"gamescope_action_binding_manager\0\0\0\0"
+        self.server.sendall(packet(2, 0, 11, 33, interface, 1) + packet(3, 0, 0))
+        keys = shortcuts.Shortcuts(self.client)
+        handshake = (packet(1, 1, 2) + packet(1, 0, 3) +
+                     packet(2, 0, 11, 33, interface, 1, 4))
+        self.assertEqual(self.server.recv(len(handshake), socket.MSG_WAITALL), handshake)
+        for obj, arrows in ((5, [0xff51]), (6, [0xff53]), (7, [0xff51, 0xff53])):
+            self.assertEqual(self.server.recv(12, socket.MSG_WAITALL), packet(4, 1, obj))
+            action, header = struct.unpack("=II", self.server.recv(8, socket.MSG_WAITALL))
+            self.assertEqual((action, header & 0xffff), (obj, 1))
+            self.server.recv((header >> 16) - 8, socket.MSG_WAITALL)  # label
+            for arrow in arrows:
+                for modifier in (0xffeb, 0xffec):
+                    trigger = packet(obj, 2, 8, modifier, arrow)
+                    self.assertEqual(self.server.recv(len(trigger), socket.MSG_WAITALL), trigger)
+            self.assertEqual(self.server.recv(12, socket.MSG_WAITALL), packet(obj, 4, 2 if obj == 7 else 0))
+        # A display event, a pair on a build with reversed flags, then a single trigger.
+        self.server.sendall(packet(1, 1, 3) + b"".join(packet(obj, 0, 1, 2, 3, 1) for obj in (5, 7, 6)))
+        keys.deadline = 0
+        self.assertEqual([keys.direction() for _ in range(4)], [0, -1, 0, 1])
+
+    def test_no_shortcut_protocol_keeps_controller_available(self):
+        self.announce()
+        with (patch.object(gamma, "gamescope_socket", return_value=self.client),
+              patch("sys.stderr"), shortcuts.listen(":0") as keys):
+            self.assertIsNone(keys)
+        self.assertEqual(self.client.fileno(), -1)
+
     def test_feature_missing(self):
         self.announce(feature=5)
         with self.assertRaises(gamma.UnsupportedLook):
@@ -132,6 +161,15 @@ class Direct(unittest.TestCase):
         self.assertFalse(self.server.writes)
         self.control.return_value.unset.assert_called_once_with()
         self.assertEqual(gamma.Slider().step(-1), 0.95)
+
+    def test_keyboard_status_is_read_only_and_opt_in(self):
+        state = gamma.inspect_display()
+        self.control.return_value.globals = {}
+        self.assertNotIn("keyboard", gamma.wayland_info(state))
+        self.assertIn("keyboard shortcuts unavailable", gamma.wayland_info(state, keyboard=True))
+        self.control.return_value.globals = {gamma.KEYBOARD_MANAGER: (6, 1)}
+        self.assertIn("keyboard shortcuts supported", gamma.wayland_info(state, keyboard=True))
+        self.assertFalse(self.server.markers or self.server.writes or self.sent)
 
     def test_trial_restores_previous_direct_curve(self):
         gamma.Slider().step(1)

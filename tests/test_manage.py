@@ -61,6 +61,22 @@ class Manage(unittest.TestCase):
                     with patch("sys.stderr"), self.assertRaises(SystemExit):
                         manage.parse_args([action, "--passive", other])
 
+    def test_keyboard_is_optional_with_every_controller_mode(self):
+        for action in ("install", "trial", "run"):
+            self.assertFalse(manage.parse_args([action]).keyboard)
+        for flags in ([], ["--grips"], ["--passive"]):
+            args = manage.parse_args(["install", *flags, "--keyboard", "--no-hud"])
+            unit = manage.service_definition(args).decode()
+            launch = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+            parsed = manage.parse_args(launch.split("steamos-gamma ")[1].split())
+            self.assertTrue(parsed.keyboard and parsed.no_hud)
+            self.assertEqual(parsed.mode, args.mode)
+            self.assertEqual("ExecStopPost=" in unit, not flags)
+            self.assertEqual(unit.count("--keyboard"), 1)
+        with patch.object(control, "run") as run, patch.object(control.signal, "signal"):
+            manage.execute(manage.parse_args(["trial", "--keyboard"]))
+            self.assertTrue(run.call_args.kwargs["keyboard"])
+
     def test_command_and_service_use_the_system_runtime(self):
         env = dict(PATH="/home/linuxbrew/.linuxbrew/bin:/bin", PYTHONHOME="/home/linuxbrew",
                    PYTHONPATH="/home/linuxbrew/mock", VIRTUAL_ENV="/home/linuxbrew/mock",

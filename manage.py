@@ -101,6 +101,8 @@ def service_definition(args):
         if line.startswith("ExecStart="):
             if args.mode != "chord":
                 line += f" --{args.mode}"
+            if args.keyboard:
+                line += " --keyboard"
             if args.no_hud:
                 line += " --no-hud"
         elif line.startswith("ExecStopPost=") and args.mode != "chord":
@@ -145,7 +147,7 @@ def install(args):
     start = not args.next_session and active(TARGET)
     if start:
         # Leave an existing installation intact if this session cannot use it.
-        print(gamma.wayland_info(gamma.inspect_display()))
+        print(gamma.wayland_info(gamma.inspect_display(), keyboard=args.keyboard))
     install_files(command, unit, service_definition(args))
     remove_legacy(legacy)
     if start and active(TARGET):
@@ -200,6 +202,7 @@ def uninstall():
 
 def status():
     command, unit = installed_paths()
+    keyboard = False
     enabled = unit.exists() and systemctl("is-enabled", "--quiet", UNIT, check=False).returncode == 0
     running = active(UNIT)
     print(f"steamos-gamma {__version__}")
@@ -210,6 +213,9 @@ def status():
         service = unit.read_text()
         mode = ("Quick Access with temporary Steam shortcuts" if uses_steam_shortcuts(service) else
                 "rear grips" if "--grips" in service else "passive Quick Access")
+        keyboard = "--keyboard" in service
+        if keyboard:
+            mode += " and Super + Left/Right"
         print("Installed controls", mode)
         if not command.is_file() or command.read_bytes() != release.payload():
             print("The installed helper differs from this copy. Re-run install to update it.")
@@ -225,7 +231,7 @@ def status():
     print(f"Gamescope {state.display} — {state.describe()}")
     for item in gamma.color_info(state.display):
         print(item)
-    print(gamma.wayland_info(state))
+    print(gamma.wayland_info(state, keyboard=keyboard))
 
 
 def execute(args):
@@ -277,6 +283,8 @@ def parse_args(argv=None):
             # Accept existing service units and commands without advertising a redundant option.
             buttons.add_argument("--steam-chord", dest="mode", action="store_const", const="chord",
                                  help=argparse.SUPPRESS)
+            sub.add_argument("--keyboard", action="store_true",
+                             help="also use Super + Left/Right, one step per tap")
             sub.add_argument("--no-hud", action="store_true", help="skip the on-screen bar")
         if action == "trial":
             sub.add_argument("--seconds", type=int, default=120, help="duration including controller wake-up")

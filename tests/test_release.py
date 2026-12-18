@@ -29,7 +29,7 @@ class Release(unittest.TestCase):
                 "__main__.py", "manage.py", "LICENSE", "steamos_gamma/__init__.py",
                 "steamos_gamma/steamos-gamma.service", "steamos_gamma/gamma.py",
                 "steamos_gamma/chord.py", "steamos_gamma/control.py", "steamos_gamma/hud.py",
-                "steamos_gamma/release.py",
+                "steamos_gamma/release.py", "steamos_gamma/shortcuts.py",
             ))
             for name in release.FILES:
                 self.assertEqual(archive.read(name), (Path(__file__).resolve().parents[1] / name).read_bytes())
@@ -79,7 +79,12 @@ with (patch.object(manage, "systemctl", desktop), patch.object(manage, "use_syst
         status = invoke(command, "status")
         self.assertIn("Game Mode inactive", status)
         self.assertIn("Quick Access with temporary Steam shortcuts", status)
+        self.assertNotIn("Super", status)
+        invoke(command, "install", "--keyboard")
+        self.assertIn("steamos-gamma run --keyboard\n", unit.read_text())
+        self.assertIn("Super + Left/Right", invoke(command, "status"))
         invoke(command, "install", "--passive")
+        self.assertNotIn("--keyboard", unit.read_text())
         self.assertIn("passive Quick Access", invoke(command, "status"))
         self.assertNotIn("ExecStopPost=", unit.read_text())
         invoke(command, "install", "--grips")

@@ -42,6 +42,12 @@ Gamma ranges from **0.50 to 2.00** in steps of **0.05**. At **1.00** the image i
 
 The adjustment applies to the whole Game Mode session, including when you switch games. It survives controller reconnections and sleep in the same session. A reboot or a trip to Desktop Mode and back starts fresh at **1.00**.
 
+### Optional keyboard shortcuts
+
+Add `--keyboard` after `install` to use a keyboard alongside your controller. In Game Mode, hold either **Super (Windows)** key and tap **←** to darken or **→** to brighten. Each tap moves the slider one step. Holding an arrow won't repeat. This works even when the controller is asleep.
+
+Release other keys first. On some Gamescope builds, releasing a movement key like **W** while holding the shortcut can leave the game thinking it's still pressed. Tap the affected key again to clear it.
+
 ## Update or uninstall
 
 To update, repeat the install steps with your preferred flags. To change options offline, run `~/.local/bin/steamos-gamma install` with the new flags. Running it without flags restores the defaults.
@@ -52,6 +58,7 @@ Both `install` and `trial` accept these options.
 | --- | --- |
 | `--passive` | Keep Quick Access + left stick without changing Steam files. Steam's menus may appear. |
 | `--grips` | Hold L5 and press R4 to brighten or R5 to darken. Leaves Steam files untouched. |
+| `--keyboard` | Add Super + Left/Right to any controller mode. |
 | `--no-hud` | Hide the bar with any control scheme. |
 
 In Game Mode, installation checks Wayland support and restarts the user service. Add `--next-session` to leave the current session alone, especially if an older gamma setting is active. Desktop Mode installs always wait for the next Game Mode session.
@@ -79,6 +86,8 @@ Run `demo`, `reset` and `trial` in Game Mode. A trial cannot run alongside the i
 ## How it works
 
 The helper reads a controller Steam already has open and draws a click-through overlay. It never writes to the backlight or injects code into Steam.
+
+With `--keyboard`, the helper registers just the two shortcuts through Gamescope's Wayland `gamescope_action_binding_manager`. It never opens keyboard devices. If the interface is unavailable, the controller still works. Run `status` in Game Mode to check support.
 
 By default, the helper assigns empty actions to the two horizontal directions of the left stick in Steam's stock `chord_neptune.vdf` or `chord_triton.vdf`. It saves the original alongside the file and restores it when the controller disconnects, Steam exits or the helper stops. If the directions are already assigned or the layout is unfamiliar, gamma still works in passive mode. The helper preserves any replacement from a Steam update.
 

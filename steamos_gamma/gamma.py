@@ -33,6 +33,7 @@ LOOK = "GAMESCOPE_COLOR_LOOK_G22"
 PQ = "GAMESCOPE_COLOR_LOOK_PQ"
 DIRECT = "_STEAMOS_GAMMA_WAYLAND_LOOK"
 SERVER = "GAMESCOPE_XWAYLAND_SERVER_ID"
+KEYBOARD_MANAGER = "gamescope_action_binding_manager"
 FOCUS = "GAMESCOPE_FOCUSED_APP"
 SIZE = 33
 MIN_GAMMA = 0.1
@@ -300,39 +301,35 @@ class UnsupportedLook(RuntimeError):
     """This compositor cannot receive lookup tables over Wayland."""
 
 
-class WaylandLook:
-    """One short connection using wl_display, wl_registry and gamescope_control v5.
+def wayland_string(value):
+    data = value.encode() + b"\0"
+    return words(len(data)) + data + b"\0" * (-len(data) % 4)
 
-    Only set_look needs file descriptors. Python's sendmsg keeps the standalone
-    script usable on stock SteamOS without a compiler or generated bindings.
-    """
+
+class WaylandClient:
+    """Bind one Gamescope interface on a fresh socket without generated bindings."""
 
     def __init__(self, sock):
         self.sock = sock
         self.deadline = time.monotonic() + 2
-        # Object ids on this fresh connection: display 1, registry 2, control 4.
-        # Ids 3, 5 and 6 are one-shot wl_display.sync callbacks.
+        # Object ids: display 1, registry 2, sync callback 3, bound interface 4.
+        self.globals = {}
         sock.sendall(request(1, 1, words(2)))  # get_registry
-        interface = b"gamescope_control\0"
-        name = None
         for obj, opcode, data in self.roundtrip(3):
             if (obj, opcode) == (2, 0) and len(data) >= 12:  # registry.global
                 number, length = struct.unpack_from("=II", data)
-                if length == len(interface) and data[8:8 + length] == interface:
-                    self.version = struct.unpack_from("=I", data, len(data) - 4)[0]
-                    name = number
-        if name is None or self.version < 5:
-            raise UnsupportedLook("Wayland gamma requires gamescope_control v5 or newer.")
-        bind = words(name, len(interface)) + interface + b"\0" * (-len(interface) % 4) + words(5, 4)
-        sock.sendall(request(2, 0, bind))
-        supported = False
-        for obj, opcode, data in self.roundtrip(5):
-            if (obj, opcode) == (4, 0) and len(data) == 12:  # feature_support
-                feature, version, _ = struct.unpack("=III", data)
-                if feature == 6 and version >= 1:  # GAMESCOPE_CONTROL_FEATURE_LOOK
-                    supported = True
-        if not supported:
-            raise UnsupportedLook("Gamescope did not advertise Wayland look support.")
+                name = data[8:8 + length]
+                if length <= len(data) - 12 and name.endswith(b"\0"):
+                    interface = name[:-1].decode("ascii", "replace")
+                    self.globals[interface] = number, struct.unpack_from("=I", data, -4)[0]
+
+    def bind(self, interface, version):
+        name, available = self.globals.get(interface, (None, 0))
+        if available < version:
+            return False
+        message = words(name) + wayland_string(interface) + words(version, 4)
+        self.sock.sendall(request(2, 0, message))
+        return True
 
     def read(self, size):
         data = bytearray()
@@ -347,19 +344,41 @@ class WaylandLook:
             data.extend(part)
         return data
 
+    def event(self):
+        obj, header = struct.unpack("=II", self.read(8))
+        size, opcode = header >> 16, header & 0xffff
+        if size < 8 or size % 4:
+            raise RuntimeError("Invalid Wayland event length.")
+        data = self.read(size - 8)
+        if (obj, opcode) == (1, 0):  # wl_display.error
+            raise RuntimeError("Gamescope rejected a Wayland request.")
+        return obj, opcode, data
+
     def roundtrip(self, callback):
         self.sock.sendall(request(1, 0, words(callback)))
         while True:
-            obj, header = struct.unpack("=II", self.read(8))
-            size, opcode = header >> 16, header & 0xffff
-            if size < 8 or size % 4:
-                raise RuntimeError("Invalid Wayland event length.")
-            data = self.read(size - 8)
-            if (obj, opcode) == (1, 0):  # wl_display.error
-                raise RuntimeError("Gamescope rejected a Wayland request.")
+            obj, opcode, data = self.event()
             if (obj, opcode) == (callback, 0):
                 return
             yield obj, opcode, data
+
+
+class WaylandLook(WaylandClient):
+    """One short connection for gamescope_control v5."""
+
+    def __init__(self, sock):
+        super().__init__(sock)
+        if not self.bind("gamescope_control", 5):
+            raise UnsupportedLook("Wayland gamma requires gamescope_control v5 or newer.")
+        self.version = self.globals["gamescope_control"][1]
+        supported = False
+        for obj, opcode, data in self.roundtrip(5):
+            if (obj, opcode) == (4, 0) and len(data) == 12:  # feature_support
+                feature, version, _ = struct.unpack("=III", data)
+                if feature == 6 and version >= 1:  # GAMESCOPE_CONTROL_FEATURE_LOOK
+                    supported = True
+        if not supported:
+            raise UnsupportedLook("Gamescope did not advertise Wayland look support.")
 
     def apply(self, curve):
         # gamescope-control.xml: opcode 4, two fds and flags. An empty stream
@@ -402,6 +421,12 @@ def wayland_control(state):
 
 @contextmanager
 def connect_wayland(display):
+    with gamescope_socket(display) as sock:
+        yield WaylandLook(sock)
+
+
+@contextmanager
+def gamescope_socket(display):
     # SSH and the user manager may not export GAMESCOPE_WAYLAND_DISPLAY.
     # Match the actual compositor instead of guessing gamescope-0.
     for path in runtime_dir().parent.glob("gamescope-[0-9]*"):
@@ -416,15 +441,19 @@ def connect_wayland(display):
             pid = peer_pid(sock)
             if pid is None or pid != xwayland_pid(display):
                 continue
-            yield WaylandLook(sock)
+            yield sock
             return
     raise UnsupportedLook(f"No matching Gamescope Wayland socket for {display}.")
 
 
-def wayland_info(state):
+def wayland_info(state, keyboard=False):
     """Check capabilities without sending a color request."""
     with wayland_control(state) as control:
-        return f"Wayland file descriptors (gamescope_control v{control.version})"
+        info = f"Wayland file descriptors (gamescope_control v{control.version})"
+        if keyboard:
+            supported = KEYBOARD_MANAGER in control.globals
+            info += "\nGamescope keyboard shortcuts " + ("supported" if supported else "unavailable")
+        return info
 
 
 def clear_direct(state):

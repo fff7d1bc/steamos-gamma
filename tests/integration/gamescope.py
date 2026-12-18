@@ -149,6 +149,55 @@ def replay(endpoint, display, model, size, interrupt):
     print(f"{model} trial restored gamma and the Steam layout after {interrupt.name}.")
 
 
+def keyboard(endpoint, display):
+    """Send test keystrokes only to the private Xwayland verified by child()."""
+    private_root()
+    x = ct.CDLL("libX11.so.6")
+    xt = ct.CDLL("libXtst.so.6")
+    x.XOpenDisplay.restype = ct.c_void_p
+    connection = ct.c_void_p(x.XOpenDisplay(display.encode()))
+    assert connection.value
+    history = []
+    hidden = []
+    show, close = hud.Panel.show, hud.Panel.close
+
+    def record(panel, value, live):
+        show(panel, value, live)
+        history.append((value, time.monotonic()))
+
+    def hide(panel):
+        close(panel)
+        hidden.append(time.monotonic())
+
+    def no_pad(*_):
+        if hidden:
+            assert gamma.inspect_display().value == 1.05
+            assert screenshot(endpoint, "keyboard") == (132,) * 3
+            signal.raise_signal(signal.SIGINT)
+            return
+        if history:
+            return
+        # Plain Left, Super_L + Left, then two Right taps with Super_R held.
+        for key in (113, -113, 133, 113, -113, -133, 134, 114, -114, 114, -114, -134):
+            xt.XTestFakeKeyEvent(connection, abs(key), int(key > 0), 0)
+            x.XSync(connection, 0)
+            time.sleep(0.03)
+
+    try:
+        with (patch.object(control, "controller_input", side_effect=no_pad),
+              patch.object(hud, "overlay_display", return_value=display),
+              patch.object(hud.Panel, "show", record), patch.object(hud.Panel, "close", hide)):
+            manage.execute(manage.parse_args(["trial", "--keyboard", "--passive", "--seconds", "8"]))
+    finally:
+        x.XCloseDisplay(connection)
+    assert [value for value, _ in history] == [0.95, 1.0, 1.05], history
+    delay = hidden[0] - history[-1][1]
+    assert 3 <= delay < 4 and len(hidden) == 1, hidden
+    assert gamma.inspect_display().look is None
+    assert screenshot(endpoint, "keyboard-restored") == (128,) * 3
+    print(f"Keyboard trial without a controller hid the bar after {delay:.2f}s and restored gamma.")
+
+
 def child():
     root = private_root()
     assert Path(manage.__file__).parent == root / release.NAME
@@ -169,6 +218,7 @@ def child():
             compare(pid, endpoint, displays[0])
             replay(endpoint, displays[0], "neptune", 64, signal.SIGINT)
             replay(endpoint, displays[0], "triton", 54, signal.SIGHUP)
+            keyboard(endpoint, displays[0])
         finally:
             window.terminate()
     (root / "passed").touch()
