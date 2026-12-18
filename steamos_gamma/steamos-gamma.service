@@ -1,0 +1,19 @@
+[Unit]
+Description=Controller shortcut for gamma in SteamOS Game Mode
+Documentation=https://github.com/fff7d1bc/steamos-gamma
+PartOf=gamescope-session.target
+After=graphical-session.target gamescope-session.service steam-launcher.service
+
+[Service]
+Type=exec
+Environment=PATH=/bin:/usr/bin:/sbin:/usr/sbin
+UnsetEnvironment=LD_LIBRARY_PATH LD_PRELOAD PYTHONHOME PYTHONPATH VIRTUAL_ENV
+ExecStart=/usr/bin/python3 -I -S -B -u %h/.local/bin/steamos-gamma run
+ExecStopPost=/usr/bin/python3 -I -S -B -u %h/.local/bin/steamos-gamma restore-chord
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=10s
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=gamescope-session.target
